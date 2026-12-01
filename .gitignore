@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Local configuration and secrets
+.env
+*.local
+
+# LaTeX build artifacts for the paper in docs/
+docs/*.aux
+docs/*.log
+docs/*.bbl
+docs/*.blg
+docs/*.out
+docs/*.toc
+docs/*.spl
+docs/*.fls
+docs/*.fdb_latexmk
+docs/*.synctex.gz
+
+# Cached files
+*.cache
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.vscode/

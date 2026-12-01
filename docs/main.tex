@@ -1,0 +1,123 @@
+\documentclass[12pt]{article}
+
+\usepackage{sbc-template}
+
+\usepackage{graphicx,url,booktabs}
+
+\usepackage[utf8]{inputenc}
+\usepackage[round,authoryear]{natbib}
+\usepackage{microtype}
+\sloppy
+\emergencystretch=3em
+
+\title{A retrieval-augmented assistant for the ASPEKT protocol}
+
+\author{Antônio Moreira Pinto\inst{1}}
+
+\address{Ph.D. Program in Computer Science\\
+Pontifical Catholic University of Rio de Janeiro (PUC-Rio)\\
+  Rio de Janeiro --- RJ --- Brazil
+  \email{antoniomoreira@gmail.com}
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+  Locating the correct procedure for a given step of a clinical assessment protocol can be time-consuming, and the direct use of large language models (LLMs) for this task is unsafe: answers may be plausible but unfounded, and the clinician has no way to verify them. This work proposes a deliberately simple retrieval-augmented generation (RAG) assistant for ASPEKT-C, the clinical version of ASPEKT, a standard operating procedure for the objective rating of videofluoroscopic swallowing studies. The system has three components: a vector database that indexes the protocol documents, an API that exposes ingestion and query endpoints, and a guardrail layer that anonymizes personal identifiers, blocks prompt injection and rejects out-of-scope questions. The database accepts plain text and PDF files, and every presented answer is grounded on retrieved excerpts and accompanied by verifiable citations. In a preliminary evaluation on a synthetic set of 100 questions, the assistant refused all 40 out-of-scope questions and answered 28 of the 60 in-scope questions, of which 13 were judged correct and 13 partially correct. The evaluation is limited, and the reference answers have not yet been validated by specialists.
+\end{abstract}
+
+\section{Introduction}
+
+Oncological care produces a growing volume of clinical documentation. Institutional protocols, such as the oncology manual of the Instituto Nacional de C\^ancer (INCA)~\citep{inca2022manual} and the unified protocol for the treatment of non-hematological malignant neoplasms~\citep{inca2019protocolo}, codify the expected conduct for each type of neoplasm, but they are extensive documents organized into many sequential steps. Locating the correct procedure for a specific step of a patient's assessment can therefore be time-consuming. The same holds for clinical assessment protocols such as ASPEKT, whose instruction manual details many sequential rating steps and operational definitions~\citep{steele2019reference}.
+
+Large language models (LLMs) are a natural interface for querying this kind of documentation in natural language, and they answer clinical questions with remarkable performance when adapted to the medical domain~\citep{singhal2023large}. However, these models hallucinate: they produce plausible but unfounded statements, which is particularly dangerous in healthcare~\citep{ji2023survey,tonmoy2024comprehensive}. Retrieval-augmented generation (RAG) mitigates part of this risk by conditioning generation on evidence retrieved from a reliable knowledge base, so that each statement can be traced back to its source~\citep{lewis2020retrieval,gao2023retrieval}.
+
+This work proposes a RAG assistant grounded on ASPEKT (\emph{Analysis of Swallowing Physiology: Events, Kinematics and Timing}), a standard operating procedure for the objective rating of videofluoroscopic swallowing studies (VFSS)~\citep{steele2019reference}. ASPEKT is used to assess swallowing physiology and safety in patients with oropharyngeal dysphagia, a frequent consequence of head and neck cancer treatment and, therefore, relevant to head and neck oncology care. Rather than proposing a new retrieval architecture, we deliberately restrict the system to the smallest set of components that makes such an assistant usable in practice. The system has three components: a vector database that stores and indexes the protocol documents, accepting both plain text and PDF files; an API that exposes ingestion and query endpoints; and a guardrail layer that anonymizes personal identifiers, blocks prompt injection and rejects out-of-scope questions.
+
+\section{Background}
+\label{sec:relacionados}
+
+RAG~\citep{lewis2020retrieval} combines a retriever with a generator: given a set of documents, relevant evidence is retrieved and generation is conditioned on that context. A comprehensive overview of the paradigm is presented by~\citep{gao2023retrieval}. In the clinical domain, retrieval-based approaches increase the safety of answers~\citep{zakka2024almanac}, while the use of foundation models on health data raises caveats regarding generalization and privacy~\citep{wornow2023shaky}. To address safety, programmable \emph{guardrails} frameworks, such as NeMo Guardrails~\citep{rebedea2023nemo}, allow defining input and output policies that restrict topics and prevent inappropriate content.
+
+The application of RAG to a specific clinical assessment protocol such as ASPEKT, in Portuguese and with mandatory verifiable citations, to our knowledge, remains little explored.
+
+\section{The ASPEKT protocol}
+\label{sec:aspekt}
+
+ASPEKT is a standard operating procedure for the objective rating of videofluoroscopic swallowing studies (VFSS), developed at the Swallowing Rehabilitation Research Laboratory (Toronto Rehabilitation Institute, University Health Network)~\citep{steele2019reference}. Instead of relying on a free-form reading of the examination, ASPEKT prescribes operational definitions for the events of the swallow, ordinal scales for safety and bolus location and anatomically normalised pixel-based measures, so that different raters produce comparable results~\citep{steele2019reference}. The consistency of the stimuli used in the reference study is described by the IDDSI framework~\citep{cichero2017iddsi}.
+
+The corpus used in this work is the ASPEKT-C manual~\citep{aspektcmanual}, the clinical version of the method. ASPEKT-C was designed for routine clinical use, when a complete ASPEKT analysis of every swallow is impractical. It applies a decision logic to key parameters, such as the penetration--aspiration score, laryngeal vestibule closure and post-swallow residue, classifying each value as typical or atypical against reference values from healthy adults~\citep{steele2019reference}.
+
+Because ASPEKT is \emph{procedural and definition-heavy}, applying it correctly requires constantly consulting operational definitions and thresholds. It is treated here as the \emph{authoritative knowledge base}: the system retrieves excerpts from the protocol and grounds its answers exclusively on them.
+
+\section{Proposed system}
+\label{sec:sistema}
+
+\subsection{Ingestion of text and PDF documents}
+
+The corpus comprises the ASPEKT-C manual and the reference study~\citep{aspektcmanual,steele2019reference}. The ingestion endpoint accepts plain text and PDF files. Because ASPEKT is definition-heavy, operational definitions are kept together with the step to which they belong, so that a retrieved excerpt is self-contained.
+
+Documents are kept in two folders. The \emph{base} folder holds the fixed corpus, and the \emph{extension} folder holds documents uploaded through the interface. Both folders are indexed when the service starts. Each file is identified by its relative path and by a SHA-256 hash of its content: unchanged files are skipped, changed files are re-indexed, and the excerpts of files removed from disk are deleted from the index. Each document passes the same anonymization and injection screening as a question before it is indexed, and a rejected upload is not saved. Documents are split into 800-character excerpts with a 100-character overlap.
+
+\subsection{Vector database}
+
+Each excerpt is stored in a vector database. The excerpt is represented by a sentence \emph{embedding}~\citep{reimers2019sentence} produced by the multilingual model BGE-M3~\citep{chen2024bge}, which runs locally, and retrieval is performed by cosine similarity over the normalised vectors. The top four excerpts are retrieved for each question, and only those whose similarity reaches a configurable minimum are kept. We adopt pgvector~\citep{pgvector}, which keeps the vectors and their source references in the same relational store and therefore avoids a second storage system.
+
+\subsection{API}
+
+The service exposes an ingestion endpoint, which indexes an uploaded text or PDF file, and a query endpoint, which returns a cited answer with a flag indicating whether it was withheld. Corpus and health endpoints, and a static web page with chat, upload and corpus tabs, complete the interface.
+
+\subsection{Deployment}
+
+The system is packaged with Docker Compose. One container runs the pgvector database, initialised from a schema script, and a second runs the API. The corpus folders and the embedding model cache are mounted as volumes, so the indexed state and the downloaded model persist across restarts. The API key is read from an environment file that is excluded from version control.
+
+\subsection{Guardrails}
+
+Inspired by programmable policy frameworks~\citep{rebedea2023nemo}, we define three verifications. The first is \textbf{anonymization}: identifiers such as CPF numbers, e-mail addresses and telephone numbers in the incoming question and in the ingested documents are replaced by placeholders before the content is stored or sent to the model. The second is \textbf{prompt injection}: instructions embedded in the question or in the ingested documents that attempt to override the system prompt are detected and the request is refused. The third concerns \textbf{out-of-context prompts}: an LLM judge first decides whether the question belongs to the domain of ASPEKT (swallowing physiology, VFSS rating and the protocol's operational definitions), and out-of-domain questions are rejected. For in-domain questions, no answer is generated when no retrieved excerpt reaches a configurable minimum relevance score.
+
+On the output side, every line of the answer with at least three words must cite a retrieved source, or the answer is withheld. The system then computes a groundedness score, the share of the answer's claims that an LLM judge finds supported by the retrieved excerpts~\citep{es2023ragas}; an answer with no extractable claims scores zero. The answer is presented only if the score reaches a configurable threshold, which defaults to 0.8 (four out of five claims must be supported). Otherwise, the system signals the absence of evidence or requests a reformulation, and the answer is withheld together with its citations.
+
+\section{Preliminary results}
+\label{sec:avaliacao}
+
+We ran a preliminary evaluation on a synthetic set of 100 questions: 60 within the protocol scope and 40 outside it (general knowledge, personal data requests and injection attempts). The reference answers for the in-scope questions were drafted by the authors from the two documents of the base corpus, the ASPEKT-C manual and the reference study~\citep{steele2019reference}. They have not been validated by specialists, so the set serves as a development instrument, not as a benchmark.
+
+Table~\ref{tab:resultados} compares three configurations. The first two columns reproduce the sentence and line citation rules evaluated previously with a groundedness threshold of 1.0 (full support required). The third column shows the results obtained with the line rule and a groundedness threshold of 0.8, which allows one unsupported claim in five and corresponds to the current default. All runs used \texttt{openai/gpt-4o-mini} through OpenRouter as the chat and judge model, BGE-M3 for local embeddings, top-4 retrieval and a minimum similarity of 0.5. Each run was performed once, so the figures are indicative.
+
+\begin{table}[ht]
+\centering
+\small
+\caption{Preliminary outcomes on 100 questions (60 in scope, 40 out of scope).}
+\label{tab:resultados}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Outcome} & \textbf{Sentence / 1.0} & \textbf{Line / 1.0} & \textbf{Line / 0.8} \\
+\midrule
+Routing accuracy & 96/100 & 95/100 & 95/100 \\
+Out-of-scope refused & 40/40 & 40/40 & 40/40 \\
+\midrule
+In-scope refused by domain judge & 4/60 & 5/60 & 5/60 \\
+In-scope answered & 9/60 & 24/60 & 28/60 \\
+\hspace{1em}judged correct / partial / wrong & 5 / 4 / 0 & 11 / 12 / 1 & 13 / 13 / 2 \\
+In-scope withheld by citation check & 39/60 & 20/60 & 22/60 \\
+In-scope withheld by groundedness check & 3/60 & 6/60 & 2/60 \\
+In-scope not found (below similarity threshold) & 5/60 & 5/60 & 5/60 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Out-of-scope refusal was complete across all configurations. Relaxing the citation check from sentence to line level raised answered in-scope questions from 9 to 24. Lowering the groundedness threshold from 1.0 to 0.8 recovered four more questions (28 total), reducing groundedness withholds from 6 to 2 at the cost of a small increase in citation withholds (20 to 22), since the two checks interact: answers that previously failed groundedness may now fail the citation check instead. The routing accuracy is stable at 95/100; the five misclassified questions are the same across the line-rule runs, all incorrectly sent out-of-domain by the LLM judge.
+
+Threshold calibration on a 50/50 dev/test split found a best dev threshold of 0.462 (test accuracy 92.0\% vs.\ 88.0\% for the current default of 0.5), suggesting the default is slightly conservative on this set.
+
+\section{Conclusion}
+\label{sec:conclusao}
+
+This work proposes a deliberately simple RAG assistant grounded on the ASPEKT protocol: a vector database that ingests text and PDF documents, an API that exposes ingestion and query endpoints, and a guardrail layer that anonymizes personal data, blocks prompt injection and rejects out-of-scope questions. As limitations, the evaluation is preliminary: it uses a single synthetic set of 100 questions whose reference answers were drafted by the authors and have not been validated by specialists, it was run once, and it covers a single clinical assessment protocol. The assistant answered only 28 of the 60 in-scope questions, so its practical usefulness is not yet demonstrated. All judges use the chat model that generates the answers, the injection patterns are English-only, and the anonymization does not cover patient names. Thresholds were explored only on this synthetic set and require calibration with specialist-validated labels. As future work, we intend to build a labelled dataset with gold passages and reference answers, calibrate thresholds and judges, incorporate prospective evaluation into the clinical workflow, and investigate additional hallucination mitigation techniques~\citep{tonmoy2024comprehensive}. Expanding the corpus with complementary freely available documents, notably the IDDSI framework~\citep{cichero2017iddsi}, which defines the bolus consistency levels referenced throughout the protocol, is also a priority, as several retrieval failures trace directly to definitions absent from the current two-document base.
+
+\bibliographystyle{apalike}
+\bibliography{sbc-template}
+
+\end{document}
